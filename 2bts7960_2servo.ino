@@ -1,3 +1,6 @@
+#include <PS2X_lib.h>
+#include <Servo.h>
+
 #define PS2_DAT 51
 #define PS2_CMD 50
 #define PS2_SEL 53
@@ -59,6 +62,24 @@ const int SERVO2_MAX = 180;
 const int SERVO3_MIN = 0;
 const int SERVO3_MAX = 180;
 
+// =========================
+// 5 cấp độ tốc độ
+// =========================
+int speedLevel = 3;   // mặc định mức vừa
+bool lastSelectState = false;
+
+const int speedTable[5] = {
+  80,   // 1 - siêu chậm
+  120,  // 2 - chậm
+  170,  // 3 - vừa
+  220,  // 4 - nhanh
+  255   // 5 - siêu nhanh
+};
+
+int currentMaxSpeed() {
+  return speedTable[speedLevel - 1];
+}
+
 void setMotor(int lp, int rp, int sp) {
   sp = constrain(sp, -255, 255);
 
@@ -92,19 +113,16 @@ void driveTank(int throttle, int turn) {
   setMotor(LEFT_LPWM, LEFT_RPWM, rightSpeed);
 }
 
-// Cua kiểu 1 bên chạy, 1 bên dừng
+// Cua trái: bên trái dừng, bên phải chạy
 void steerLeftPivot(int speed) {
   speed = constrain(speed, -255, 255);
-
-  // Bên trái dừng, bên phải chạy
   setMotor(RIGHT_LPWM, RIGHT_RPWM, 0);
   setMotor(LEFT_LPWM, LEFT_RPWM, speed);
 }
 
+// Cua phải: bên phải dừng, bên trái chạy
 void steerRightPivot(int speed) {
   speed = constrain(speed, -255, 255);
-
-  // Bên phải dừng, bên trái chạy
   setMotor(RIGHT_LPWM, RIGHT_RPWM, speed);
   setMotor(LEFT_LPWM, LEFT_RPWM, 0);
 }
@@ -176,7 +194,9 @@ void setup() {
   Serial.begin(9600);
   ps2x.config_gamepad(PS2_CLK, PS2_CMD, PS2_SEL, PS2_DAT, false, false);
 
-  Serial.println("Robot ready - 3 servo + pivot steering mode");
+  Serial.println("Robot ready - 3 servo + left/right pivot");
+  Serial.print("Speed level: ");
+  Serial.println(speedLevel);
 }
 
 void loop() {
@@ -188,30 +208,48 @@ void loop() {
   lx = dz(lx);
   ly = dz(ly);
 
-  int turn = map(lx, -128, 127, -255, 255);
-  int throttle = map(ly, -128, 127, 255, -255);
+  int maxSpeed = currentMaxSpeed();
 
-  bool manualPivot = false;
+  int turn = map(lx, -128, 127, -maxSpeed, maxSpeed);
+  int throttle = map(ly, -128, 127, maxSpeed, -maxSpeed);
+
+  bool pivotMode = false;
+
+  // =========================
+  // Bấm SELECT để đổi tốc độ:
+  // 1-2-3-4-5-1-...
+  // =========================
+  bool selectNow = ps2x.Button(PSB_SELECT);
+  if (selectNow && !lastSelectState) {
+    speedLevel++;
+    if (speedLevel > 5) speedLevel = 1;
+
+    Serial.print("Speed level: ");
+    Serial.print(speedLevel);
+    Serial.print(" - maxSpeed: ");
+    Serial.println(currentMaxSpeed());
+  }
+  lastSelectState = selectNow;
 
   // D-pad
   if (ps2x.Button(PSB_PAD_UP)) {
-    throttle = 255;
+    throttle = maxSpeed;
     turn = 0;
   }
 
   if (ps2x.Button(PSB_PAD_DOWN)) {
-    throttle = -255;
+    throttle = -maxSpeed;
     turn = 0;
   }
 
   if (ps2x.Button(PSB_PAD_LEFT)) {
     throttle = 0;
-    turn = -255;
+    turn = -maxSpeed;
   }
 
   if (ps2x.Button(PSB_PAD_RIGHT)) {
     throttle = 0;
-    turn = 255;
+    turn = maxSpeed;
   }
 
   // Servo chân 5: L1 / R1
@@ -226,15 +264,15 @@ void loop() {
   if (ps2x.Button(PSB_L2)) t3 -= stepS;
   if (ps2x.Button(PSB_R2)) t3 += stepS;
 
-  // SQUARE / CIRCLE: cua trái phải kiểu 1 bên chạy 1 bên dừng
+  // Cua trái / phải theo cấp độ tốc độ hiện tại
   if (ps2x.Button(PSB_SQUARE)) {
-    steerLeftPivot(200);
-    manualPivot = true;
+    steerLeftPivot(maxSpeed);
+    pivotMode = true;
   }
 
   if (ps2x.Button(PSB_CIRCLE)) {
-    steerRightPivot(200);
-    manualPivot = true;
+    steerRightPivot(maxSpeed);
+    pivotMode = true;
   }
 
   t1 = constrain(t1, SERVO1_MIN, SERVO1_MAX);
@@ -243,7 +281,7 @@ void loop() {
 
   updateServosSmooth();
 
-  if (!manualPivot) {
+  if (!pivotMode) {
     driveTank(throttle, turn);
   }
 
